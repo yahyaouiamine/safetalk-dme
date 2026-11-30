@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SafeTalk – Démo d'un DME sécurisé</title>
+<style>
+:root{--bg:#eef2f0;--card:#fff;--tx:#12201d;--mut:#55655f;--bd:#d3dcd8;--ac:#0b6e5f;--act:#fff;--ok:#157347;--ko:#b42318;--wa:#9a5b00;--code:#e6eeeb}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1715;--card:#17221f;--tx:#e6efec;--mut:#91a49d;--bd:#2a3a35;--ac:#3fc3ac;--act:#07201b;--ok:#5fd18f;--ko:#ff8a7a;--wa:#f0b955;--code:#0f1715}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{padding:20px 16px 8px;max-width:920px;margin:auto}
+h1{margin:0;font-size:1.6rem;letter-spacing:-.01em}
+h1 small{display:block;font-size:.9rem;font-weight:400;color:var(--mut);margin-top:2px}
+main{max-width:920px;margin:auto;padding:8px 16px 40px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:16px;margin:12px 0}
+h2{font-size:1.1rem;margin:0 0 10px}
+label{display:block;font-size:.9rem;color:var(--mut);margin:10px 0}
+input,select,textarea,button{font:inherit;color:inherit}
+input,select,textarea{display:block;width:100%;margin-top:4px;padding:8px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--bg)}
+textarea{min-height:64px;resize:vertical}
+button{cursor:pointer;border:1px solid var(--ac);background:var(--ac);color:var(--act);padding:8px 14px;border-radius:6px;font-weight:600}
+button.ghost{background:transparent;color:var(--ac)}
+button.warn{background:transparent;border-color:var(--ko);color:var(--ko)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--bd);margin:8px 0}
+.tabs button{background:none;color:var(--mut);border:0;border-bottom:3px solid transparent;border-radius:0;padding:8px 12px}
+.tabs button.on{color:var(--tx);border-bottom-color:var(--ac)}
+.pt button{background:var(--card);color:var(--tx);border-color:var(--bd)}
+.pt button.on{border-color:var(--ac);box-shadow:inset 3px 0 0 var(--ac)}
+.lock{padding:8px 10px;border:1px dashed var(--bd);border-radius:6px;color:var(--mut)}
+.ro{padding:8px 10px;background:var(--bg);border-radius:6px;min-height:38px}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.78rem;word-break:break-all;background:var(--code);padding:8px 10px;border-radius:6px}
+.phone{border-left:4px solid var(--ac)}
+.phone b{font:700 1.6rem ui-monospace,Menlo,monospace;letter-spacing:.15em}
+.ok{color:var(--ok)}.ko{color:var(--ko)}.wa{color:var(--wa)}
+.hint{font-size:.85rem;color:var(--mut)}
+table{width:100%;border-collapse:collapse;font-size:.88rem}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:top}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>SafeTalk <small>Démo : un dossier médical électronique (DME) protégé par les techniques du rapport</small></h1>
+</header>
+<main id="app"></main>
+<script>
+const enc=new TextEncoder(),dec=new TextDecoder();
+const F=['identite','diagnostic','prescription','resultats'];
+const FL={identite:'Identité',diagnostic:'Diagnostic',prescription:'Prescription',resultats:'Résultats d\'analyses'};
+const USERS={
+  medecin:{nom:'Dr Ben Ali',role:'Médecin',pw:'med123',can:{identite:'rw',diagnostic:'rw',prescription:'rw',resultats:'rw'}},
+  infirmier:{nom:'Sana',role:'Infirmière',pw:'inf123',can:{identite:'r',diagnostic:'-',prescription:'r',resultats:'r'}},
+  admin:{nom:'Karim',role:'Agent administratif',pw:'adm123',can:{identite:'r',diagnostic:'-',prescription:'-',resultats:'-'}}
+};
+let K,SK,VK,db=[],me=null,cur=0,tab='dossier',vres=null,logs=[],timer=null;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
+const ub64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+const H=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
+const L=(a,r,u)=>logs.unshift({t:new Date().toLocaleTimeString('fr-FR'),u:u||(me?me.nom+' ('+me.role+')':'—'),a,r});
+const pack=f=>JSON.stringify(F.map(k=>f[k]));
+const unpack=s=>Object.fromEntries(JSON.parse(s).map((v,i)=>[F[i],v]));
+
+async function seal(f){
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},K,enc.encode(pack(f)));
+  return{iv:b64(iv),ct:b64(ct)};
+}
+async function unseal(r){
+  const p=await crypto.subtle.decrypt({name:'AES-GCM',iv:ub64(r.blob.iv)},K,ub64(r.blob.ct));
+  return unpack(dec.decode(p));
+}
+async function store(r,f){
+  r.blob=await seal(f);
+  r.hash=await H(pack(f));
+  r.sig=b64(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},SK,enc.encode(r.hash)));
+}
+async function init(){
+  K=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  const kp=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+  SK=kp.privateKey;VK=kp.publicKey;
+  db=[{id:1,nom:'Amel Trabelsi'},{id:2,nom:'Youssef Gharbi'}];
+  await store(db[0],{identite:'Amel Trabelsi, 34 ans, Tunis',diagnostic:'Diabète de type 2',prescription:'Metformine 850 mg, 2 fois par jour',resultats:'HbA1c : 7,4 %'});
+  await store(db[1],{identite:'Youssef Gharbi, 58 ans, Sfax',diagnostic:'Hypertension artérielle',prescription:'Amlodipine 5 mg, 1 fois par jour',resultats:'Tension : 15/9'});
+}
+async function mfa(k){
+  const h=await H(k+Math.floor(Date.now()/30000));
+  return String(parseInt(h.slice(0,8),16)%1000000).padStart(6,'0');
+}
+
+/* ---------- Vues ---------- */
+async function render(){
+  clearInterval(timer);
+  if(!me) return loginView();
+  const rec=db[cur];
+  let h=`<div class="card top"><div><b>${esc(me.nom)}</b> <span class="hint">· ${esc(me.role)}</span></div><button class="ghost" id="out">Se déconnecter</button></div>
+  <div class="tabs"><button data-t="dossier" class="${tab==='dossier'?'on':''}">Dossier patient</button><button data-t="secu" class="${tab==='secu'?'on':''}">Sécurité des données</button><button data-t="audit" class="${tab==='audit'?'on':''}">Journal d'audit</button></div>`;
+  if(tab==='dossier') h+=await dossierView(rec);
+  if(tab==='secu') h+=secuView(rec);
+  if(tab==='audit') h+=auditView();
+  $('#app').innerHTML=h;
+  $('#out').onclick=()=>{L('Déconnexion','OK');me=null;vres=null;render()};
+  document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{tab=b.dataset.t;render()});
+  bind(rec);
+}
+
+function loginView(){
+  const opts=Object.entries(USERS).map(([k,u])=>`<option value="${k}">${esc(u.nom)} – ${esc(u.role)}</option>`).join('');
+  $('#app').innerHTML=`<div class="card"><h2>Connexion (authentification à deux facteurs)</h2>
+  <label>Utilisateur<select id="u">${opts}</select></label>
+  <label>Mot de passe<input id="p" type="password" autocomplete="off"></label>
+  <label>Code MFA à 6 chiffres<input id="c" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+  <button id="go">Se connecter</button> <span id="msg" class="ko"></span>
+  <p class="hint">Mots de passe de démonstration : med123 (médecin), inf123 (infirmière), adm123 (administratif).</p></div>
+  <div class="card phone"><h2>Téléphone simulé</h2><div>Code actuel : <b id="code">------</b></div><div class="hint">Ce code change toutes les 30 secondes. Dans la réalité, il s'affiche sur le téléphone de l'utilisateur.</div></div>`;
+  const upd=async()=>{const e=$('#code');if(e)e.textContent=await mfa($('#u').value)};
+  upd();timer=setInterval(upd,1000);$('#u').onchange=upd;
+  $('#go').onclick=async()=>{
+    const k=$('#u').value,u=USERS[k];
+    if($('#p').value!==u.pw){L('Tentative de connexion','Refusée : mot de passe incorrect',u.nom);$('#msg').textContent='Mot de passe incorrect.';return}
+    if($('#c').value!==await mfa(k)){L('Tentative de connexion','Refusée : code MFA invalide',u.nom);$('#msg').textContent='Code MFA invalide. Recopiez celui du téléphone simulé.';return}
+    me=u;cur=0;tab='dossier';vres=null;L('Connexion','Réussie (mot de passe + MFA)');
+    openLog(db[0]);render();
+  };
+}
+
+function openLog(rec){
+  const ok=F.filter(k=>me.can[k]!=='-').map(k=>FL[k]),no=F.filter(k=>me.can[k]==='-').map(k=>FL[k]);
+  L('Ouverture du dossier de '+rec.nom,'Autorisée : '+ok.join(', '));
+  if(no.length)L('Accès à '+no.join(', ')+' ('+rec.nom+')','Refusé : rôle insuffisant');
+}
+
+async function dossierView(rec){
+  const f=await unseal(rec);
+  const pts=db.map((p,i)=>`<button data-p="${i}" class="${i===cur?'on':''}">${esc(p.nom)}</button>`).join('');
+  const canW=F.some(k=>me.can[k]==='rw');
+  const fields=F.map(k=>{
+    const p=me.can[k];
+    if(p==='-')return`<div><div class="hint">${FL[k]}</div><div class="lock">Accès refusé pour votre rôle (principe du moindre privilège)</div></div>`;
+    if(p==='rw')return`<label>${FL[k]}<textarea data-f="${k}">${esc(f[k])}</textarea></label>`;
+    return`<div style="margin:10px 0"><div class="hint">${FL[k]}</div><div class="ro">${esc(f[k])}</div></div>`;
+  }).join('');
+  return`<div class="card"><h2>Patients</h2><div class="row pt">${pts}</div></div>
+  <div class="card"><h2>Dossier de ${esc(rec.nom)}</h2>${fields}${canW?'<button id="save">Enregistrer, chiffrer et signer</button> <span id="sv" class="ok"></span>':'<p class="hint">Lecture seule : votre rôle ne permet pas de modifier ce dossier.</p>'}</div>`;
+}
+
+function secuView(rec){
+  const v=vres?`<ul>${vres.map(([ok,t])=>`<li class="${ok?'ok':'ko'}">${ok?'✔':'✖'} ${esc(t)}</li>`).join('')}</ul>`:'<p class="hint">Aucune vérification lancée.</p>';
+  return`<div class="card"><h2>Ce que contient réellement la base de données</h2>
+  <p class="hint">Le dossier de ${esc(rec.nom)} n'est jamais stocké en clair : il est chiffré avec AES-256-GCM. Sans la clé, ce texte est illisible.</p>
+  <div class="hint">Données chiffrées (AES-GCM)</div><div class="mono">${esc(rec.blob.ct)}</div>
+  <div class="hint" style="margin-top:8px">Vecteur d'initialisation (IV)</div><div class="mono">${esc(rec.blob.iv)}</div>
+  <div class="hint" style="margin-top:8px">Empreinte SHA-256 du dossier</div><div class="mono">${esc(rec.hash)}</div>
+  <div class="hint" style="margin-top:8px">Signature numérique ECDSA P-256 du médecin</div><div class="mono">${esc(rec.sig)}</div></div>
+  <div class="card"><h2>Vérifier l'intégrité</h2><button id="ver">Vérifier ce dossier</button>${v}</div>
+  <div class="card"><h2>Simuler une attaque</h2><p class="hint">Jouez le rôle du pirate, puis lancez la vérification ci-dessus pour voir si l'altération est détectée.</p>
+  <div class="row"><button class="warn" id="a1">Modifier la prescription en douce</button><button class="warn" id="a2">Corrompre les données chiffrées</button><button class="ghost" id="rst">Réinitialiser la démo</button></div></div>
+  <div class="card"><h2>Pendant le transport</h2><p class="hint">Cette page est servie en HTTPS : TLS chiffre déjà tout ce qui circule entre votre navigateur et le serveur (cadenas de la barre d'adresse). Ici, tout le reste se passe dans votre navigateur avec l'API Web Crypto.</p></div>`;
+}
+
+function auditView(){
+  const rows=logs.map(l=>`<tr><td>${l.t}</td><td>${esc(l.u)}</td><td>${esc(l.a)}</td><td class="${/Refus|ALERTE/.test(l.r)?'ko':'ok'}">${esc(l.r)}</td></tr>`).join('')||'<tr><td colspan="4" class="hint">Aucun événement.</td></tr>';
+  return`<div class="card"><h2>Qui a fait quoi, et quand</h2><div class="scroll"><table><tr><th>Heure</th><th>Utilisateur</th><th>Action</th><th>Résultat</th></tr>${rows}</table></div></div>`;
+}
+
+/* ---------- Actions ---------- */
+function bind(rec){
+  document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{cur=+b.dataset.p;vres=null;openLog(db[cur]);render()});
+  const s=$('#save');
+  if(s)s.onclick=async()=>{
+    const f=await unseal(rec);
+    document.querySelectorAll('[data-f]').forEach(t=>{if(me.can[t.dataset.f]==='rw')f[t.dataset.f]=t.value});
+    await store(rec,f);vres=null;L('Modification du dossier de '+rec.nom,'Enregistré, rechiffré et signé');
+    $('#sv').textContent='Dossier chiffré et signé.';
+  };
+  const v=$('#ver');
+  if(v)v.onclick=async()=>{vres=await verify(rec);L('Vérification d\'intégrité ('+rec.nom+')',vres.every(x=>x[0])?'Conforme':'ALERTE : altération détectée');render()};
+  const a1=$('#a1');
+  if(a1)a1.onclick=async()=>{
+    const f=await unseal(rec);f.prescription='Dose modifiée par un pirate : 10 fois la dose normale';
+    rec.blob=await seal(f);vres=null;L('Simulation : prescription modifiée sans mise à jour de la signature ('+rec.nom+')','ALERTE : attaque simulée');render();
+  };
+  const a2=$('#a2');
+  if(a2)a2.onclick=()=>{
+    const b=ub64(rec.blob.ct);b[0]^=1;rec.blob.ct=b64(b);vres=null;L('Simulation : octet des données chiffrées altéré ('+rec.nom+')','ALERTE : attaque simulée');render();
+  };
+  const r=$('#rst');
+  if(r)r.onclick=async()=>{await init();vres=null;L('Réinitialisation de la démo','OK');render()};
+}
+
+async function verify(rec){
+  const out=[];let f;
+  try{f=await unseal(rec);out.push([1,'Déchiffrement AES-GCM réussi.'])}
+  catch{out.push([0,'Déchiffrement impossible : les données chiffrées ont été corrompues (l\'étiquette d\'authentification GCM est invalide).']);return out}
+  const h=await H(pack(f)),same=h===rec.hash;
+  out.push([same,same?'Empreinte SHA-256 conforme : le contenu n\'a pas changé.':'Empreinte SHA-256 différente : le contenu a été modifié depuis l\'enregistrement.']);
+  const sig=await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},VK,ub64(rec.sig),enc.encode(h));
+  out.push([sig,sig?'Signature du médecin valide : auteur authentique, il ne peut pas nier l\'avoir signé.':'Signature invalide : le dossier actuel n\'est pas celui que le médecin a signé.']);
+  return out;
+}
+
+init().then(render);
+</script>
+</body>
+</html>
